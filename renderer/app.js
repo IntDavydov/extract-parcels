@@ -2143,6 +2143,7 @@ document.getElementById('btn-start').addEventListener('click', async () => {
   const parcelSource  = getParcelSource();
   const isFullParcels = document.getElementById('chk-full-parcels')?.checked;
   const fetchDetailedRegistry = !!document.getElementById('chk-detailed-registry')?.checked;
+  const colorByOwner = document.getElementById('chk-color-by-owner')?.checked !== false;
   const areas         = rawInput.split('...').map(s => s.trim()).filter(Boolean);
   const territory     = areas[0] || '';
   const isMultiArea   = !isFullParcels && areas.length > 1;
@@ -2187,7 +2188,7 @@ document.getElementById('btn-start').addEventListener('click', async () => {
       for (let attempt = 1; attempt <= 3; attempt++) {
         if (userStopped) break;
         const res = await window.api.startScraping(startUrl, outputFolder,
-          { headless: true, boundaryFilter: boundaryPath, parcelSource: source, fetchDetailedRegistry });
+          { headless: true, boundaryFilter: boundaryPath, parcelSource: source, fetchDetailedRegistry, colorByOwner });
         appendLog(`Scraper exited (code ${res.code})`);
         tilesGot = res.tiles || 0;
         parcelsGot = res.parcels || 0;

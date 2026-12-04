@@ -486,7 +486,7 @@ app.on('window-all-closed', () => {
 });
 
 // IPC: start parcel scraping (kadastrova-karta.com)
-ipcMain.handle('start-scraping', async (event, { url, outputPath, headless, boundaryFilter, cadnumFilter, gridCells, parcelSource, fetchDetailedRegistry }) => {
+ipcMain.handle('start-scraping', async (event, { url, outputPath, headless, boundaryFilter, cadnumFilter, gridCells, parcelSource, fetchDetailedRegistry, colorByOwner }) => {
   if (scrapingProcess) {
     try { scrapingProcess.kill('SIGINT'); } catch (_) {}
     scrapingProcess = null;
@@ -508,6 +508,7 @@ ipcMain.handle('start-scraping', async (event, { url, outputPath, headless, boun
   if (gridCells && gridCells.length) env.GRID_CELLS = JSON.stringify(gridCells);
   if (parcelSource) env.PARCEL_SOURCE = String(parcelSource);
   if (fetchDetailedRegistry) env.FETCH_DETAILED_REGISTRY = '1';
+  if (colorByOwner === false) env.COLOR_BY_OWNER = '0';
 
   // Ensure Chrome is available (downloads on first run if needed)
   event.sender.send('log', '🔍 Checking Chrome availability...');

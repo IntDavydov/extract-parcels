@@ -809,7 +809,7 @@ function setupGracefulShutdown(browser) {
                 if (tenantName) f.properties.tenantName = tenantName;
                 // Color-by-name key: tenant takes priority (who's actually
                 // working the land), falls back to owner when no lease record.
-                f.properties.colorKey = tenantName || ownerName || '';
+                if (process.env.COLOR_BY_OWNER !== '0') f.properties.colorKey = tenantName || ownerName || '';
               }
             }
           }
