@@ -215,6 +215,49 @@ function ensurePreviewMap() {
   return previewMap;
 }
 
+// ── GeoJSON export of what is loaded in the preview (KMZ/KML) ──
+let currentPreviewLayersData = [];
+
+function geojsonText(obj) { return JSON.stringify(obj, null, 2); }
+
+async function copyText(text, okMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    appendLog(`📋 ${okMsg}`);
+  } catch (err) {
+    appendLog(`⚠ Copy failed: ${err.message}`);
+  }
+}
+
+async function saveGeojson(obj, defaultName) {
+  const res = await window.api.saveDialog({
+    defaultPath: `${defaultName}.geojson`,
+    filters: [{ name: 'GeoJSON', extensions: ['geojson'] }, { name: 'JSON', extensions: ['json'] }],
+  });
+  if (res.canceled || !res.filePath) return;
+  const w = await window.api.writeTextFile(res.filePath, geojsonText(obj));
+  appendLog(w.success ? `💾 Saved → ${res.filePath}` : `⚠ Save failed: ${w.error}`);
+}
+
+// All preview layers merged into one FeatureCollection (layer name kept in
+// each feature's properties.layer; the loaded data itself is not modified).
+function buildPreviewFeatureCollection() {
+  const features = [];
+  for (const layer of currentPreviewLayersData) {
+    for (const f of (layer.geojson?.features || [])) {
+      features.push({ ...f, properties: { layer: layer.name, ...(f.properties || {}) } });
+    }
+  }
+  return { type: 'FeatureCollection', features };
+}
+
+document.getElementById('btn-export-geojson')?.addEventListener('click', () =>
+  saveGeojson(buildPreviewFeatureCollection(), 'export'));
+document.getElementById('btn-copy-geojson')?.addEventListener('click', () => {
+  const fc = buildPreviewFeatureCollection();
+  copyText(geojsonText(fc), `Copied ${fc.features.length} features as GeoJSON`);
+});
+
 // Right-click on the map → small "Directions here" menu, like the one
 // Google Maps itself shows. Leaflet automatically suppresses the native
 // browser context menu as soon as anything listens for 'contextmenu' here.
@@ -410,6 +453,7 @@ async function showMapPreview(kmzPath) {
       layersData = [{ name: 'Data', geojson: res.geojson }];
     }
 
+    currentPreviewLayersData = layersData || [];
     const hasContent = (layersData && layersData.length > 0) || groundOverlays.length > 0;
     if (hasContent) {
       previewLayer = [];
@@ -482,7 +526,6 @@ async function showMapPreview(kmzPath) {
             const props = feature.properties || {};
             const name = props.name || props.Name || '';
             const desc = props.description || props.Description || '';
-            if (!name && !desc) return;
             const container = document.createElement('div');
             container.style.cssText = 'max-width:300px;max-height:340px;overflow:auto;font-size:12px;';
             if (name) {
@@ -496,6 +539,18 @@ async function showMapPreview(kmzPath) {
               body.innerHTML = desc;
               container.appendChild(body);
             }
+            const bar = document.createElement('div');
+            bar.style.cssText = 'display:flex;gap:6px;margin-top:8px;border-top:1px solid #ddd;padding-top:6px;';
+            const mkBtn = (label, fn) => {
+              const b = document.createElement('button');
+              b.type = 'button'; b.textContent = label;
+              b.style.cssText = 'font-size:11px;padding:2px 8px;cursor:pointer;';
+              b.addEventListener('click', fn);
+              bar.appendChild(b);
+            };
+            mkBtn('Copy GeoJSON', () => copyText(geojsonText(feature), 'Copied feature as GeoJSON'));
+            mkBtn('Save…', () => saveGeojson(feature, (name || 'feature').replace(/[\\/:*?"<>|]+/g, '_')));
+            container.appendChild(bar);
             layer.bindPopup(container, { maxWidth: 320 });
           }
         }).addTo(previewMap);
@@ -952,7 +1007,7 @@ let presentationDataFiles = []; // [{path, name}]
 let presentationBusy = false;
 const appRole = String(window.api.getAppRole?.() || 'user');
 const isAdminRole = appRole === 'admin';
-const USER_VISIBLE_MODES = new Set(['kadastr', 'eland']);
+const USER_VISIBLE_MODES = new Set(['kadastr', 'converter']);
 const PARCEL_SOURCE_CONFIG = {
   kadastrova_karta: {
     baseUrl: 'https://kadastrova-karta.com',
@@ -970,6 +1025,7 @@ const MODE_BUTTON_LABELS = {
   cadnum: '▶ Start Parcels by cadastral numbers',
   coords: '▶ Extract polygon coordinates',
   eland: '🔍 Lookup on e.land',
+  converter: '🔄 Convert files',
   presentation: '✨ Generate presentation',
 };
 
@@ -1191,6 +1247,9 @@ document.getElementById('btn-pick-boundary')?.addEventListener('click', async (e
           name,
         });
         appendLog(`📍 ${name}: zoom=${bbox.zoom}, center=${bbox.centerLat.toFixed(4)},${bbox.centerLng.toFixed(4)}`);
+      } else if (currentMode === 'converter') {
+        // Converting doesn't need a polygon bbox (e.g. point-only KML) - accept anyway.
+        boundaryFiles.push({ path: filePath, url: '', bbox: null, name });
       } else {
         appendLog(`⚠ Could not read bbox from ${name}${bbox?.error ? ': ' + bbox.error : ''}`);
       }
@@ -1430,6 +1489,7 @@ function applyFullParcelsMode(enabled) {
 const MODES = {
   boundary: { title: 'Boundary + OSM', ua: 'Межа + шари OSM', show: ['sect-parcel-flow', 'sect-area', 'sect-boundary', 'sect-layers', 'sect-folder'], optBoundary: true },
   kadastr: { title: 'Parcels by KMZ/KML', ua: 'Ділянки за KMZ/KML', show: ['sect-parcel-flow', 'sect-boundary', 'sect-source', 'sect-kadastropts', 'sect-folder'], reqBoundary: true },
+  converter: { title: 'Converter', ua: 'Конвертер KMZ/KML → JSON/GeoJSON', show: ['sect-parcel-flow', 'sect-boundary', 'sect-convertopts', 'sect-folder'], reqBoundary: true },
   eland: { title: 'e.land Lookup', ua: 'Пошук в e.land.gov.ua', show: ['sect-parcel-flow', 'sect-csv', 'sect-format', 'sect-folder'] },
   cadnum: { title: 'By cadastral numbers', ua: 'За кадастровими номерами', show: ['sect-parcel-flow', 'sect-cadnum', 'sect-source', 'sect-kadastropts', 'sect-folder'] },
   custom: { title: 'Settlement boundary', ua: 'Межа населеного пункту', show: ['sect-parcel-flow', 'sect-boundary', 'sect-folder'], reqBoundary: true },
@@ -1468,7 +1528,7 @@ function setMode(mode) {
   });
   
   // Hide all sections first
-  ['sect-parcel-flow', 'sect-area', 'sect-cadnum', 'sect-csv', 'sect-boundary', 'sect-source', 'sect-folder', 'sect-format', 'sect-layers', 'sect-kadastropts', 'sect-research', 'sect-offline', 'sect-presentation'].forEach(id => {
+  ['sect-parcel-flow', 'sect-area', 'sect-cadnum', 'sect-csv', 'sect-boundary', 'sect-source', 'sect-folder', 'sect-format', 'sect-layers', 'sect-kadastropts', 'sect-convertopts', 'sect-research', 'sect-offline', 'sect-presentation'].forEach(id => {
     const el = document.getElementById(id);
     if(el) el.style.display = 'none';
   });
@@ -1496,10 +1556,14 @@ function setMode(mode) {
     }
     
     if(mode === 'custom') lbl.textContent = 'Settlement KMZ/KML · Межа НП';
+    else if(mode === 'converter') lbl.textContent = 'KMZ/KML files to convert';
     else if(mode === 'coords') lbl.textContent = 'Polygon source KML/KMZ';
     else lbl.textContent = 'Boundary KMZ/KML · Межа';
   }
   
+  const drawBtn = document.getElementById('btn-draw-boundary');
+  if (drawBtn) drawBtn.style.display = mode === 'converter' ? 'none' : '';
+
   if (mode === 'presentation') loadAiConfigIntoUI();
 
   updateStartButtonLabel(mode);
@@ -1592,11 +1656,20 @@ document.getElementById('btn-source-comua')?.addEventListener('click', (e) => {
 });
 
 
+// Modes whose logic stays in the code but whose nav tab is hidden for every
+// role, admin included. Remove an id here to bring its tab back.
+['eland'].forEach((mode) => {
+  const btn = document.getElementById('mode-' + mode);
+  if (btn) btn.style.display = 'none';
+});
+
 setMode('boundary');
 setElandFormat(elandOutputFormat);
 syncAreaNamesValue();
 renderAreaChips();
 
+document.getElementById('chk-convert-geojson')?.addEventListener('change', checkStartReady);
+document.getElementById('chk-convert-json')?.addEventListener('change', checkStartReady);
 document.getElementById('cadnums-text')?.addEventListener('input', checkStartReady);
 document.getElementById('area-name')?.addEventListener('input', checkStartReady);
 
@@ -1636,6 +1709,8 @@ function updateInlineValidation(fetchMode, territory, cadnum, hasOutput, hasBoun
   } else if (fetchMode === 'coords') {
     if (!hasBoundary) setFieldError('err-boundary', 'Attach one KML/KMZ polygon file.');
     else if (boundaryCount > 1) setFieldError('err-boundary', 'Attach only one file for coordinate extraction.');
+  } else if (fetchMode === 'converter') {
+    if (!hasBoundary) setFieldError('err-boundary', 'Attach at least one KMZ/KML file.');
   } else if (fetchMode === 'kadastr' || fetchMode === 'custom') {
     if (!hasBoundary) setFieldError('err-boundary', 'Attach at least one KMZ/KML boundary file.');
   } else if (fetchMode === 'presentation') {
@@ -1656,7 +1731,7 @@ function updateInlineValidation(fetchMode, territory, cadnum, hasOutput, hasBoun
     ? !!elandCsvPath
     : (fetchMode === 'cadnum'
       ? !!cadnum
-      : ((fetchMode === 'coords') ? boundaryCount === 1 : ((fetchMode === 'kadastr' || fetchMode === 'custom') ? hasBoundary : (fetchMode === 'presentation' ? (!!pptxTemplatePath && presentationDataFiles.length > 0) : (!!territory || hasBoundary)))));
+      : ((fetchMode === 'coords') ? boundaryCount === 1 : ((fetchMode === 'kadastr' || fetchMode === 'custom' || fetchMode === 'converter') ? hasBoundary : (fetchMode === 'presentation' ? (!!pptxTemplatePath && presentationDataFiles.length > 0) : (!!territory || hasBoundary)))));
   const outputDone = hasOutput;
   const optionsDone = fetchMode === 'boundary' ? hasLayers || hasBoundary : true;
   setStepStatus('step-input-status', sourceDone);
@@ -1683,6 +1758,8 @@ function checkStartReady() {
     ready = hasOutput && !!cadnum;
   } else if (fetchMode === 'coords') {
     ready = hasOutput && boundaryFiles.length === 1;
+  } else if (fetchMode === 'converter') {
+    ready = hasOutput && hasBoundary && (!!document.getElementById('chk-convert-geojson')?.checked || !!document.getElementById('chk-convert-json')?.checked);
   } else if (fetchMode === 'kadastr') {
     ready = hasOutput && hasBoundary;
   } else if (fetchMode === 'custom') {
@@ -1821,6 +1898,43 @@ document.getElementById('btn-start').addEventListener('click', async () => {
     }
     elandBusy = false;
     checkElandReady();
+    setBusy(false);
+    return;
+  }
+
+  // ── Converter mode: KMZ/KML -> GeoJSON / JSON ──
+  if (fetchMode === 'converter') {
+    const formats = {
+      geojson: !!document.getElementById('chk-convert-geojson')?.checked,
+      json: !!document.getElementById('chk-convert-json')?.checked,
+    };
+    if (!formats.geojson && !formats.json) { appendLog('⚠ Choose at least one output format.'); return; }
+    if (boundaryFiles.length === 0) { appendLog('⚠ Please attach at least one KMZ/KML file.'); return; }
+
+    clearLogs();
+    setBusy(true);
+    initRunProgress(boundaryFiles.length, 'Converting files');
+    appendLog(`🔄 Converting ${boundaryFiles.length} file(s) → ${[formats.geojson && 'GeoJSON', formats.json && 'JSON'].filter(Boolean).join(' + ')}`);
+    try {
+      const res = await window.api.convertKmzFiles(boundaryFiles.map(f => f.path), outputFolder, formats);
+      let okCount = 0;
+      for (const r of res.results || []) {
+        const name = r.source.split(/[\\/]/).pop();
+        if (r.success) {
+          okCount++;
+          appendLog(`✅ ${name}: ${r.features} features`);
+          r.written.forEach((w) => addResultEntry(w, w.toLowerCase().endsWith('.geojson') ? 'GeoJSON' : 'JSON'));
+          tickRunProgress(true, name);
+        } else {
+          appendLog(`❌ ${name}: ${r.error}`);
+          tickRunProgress(false, name);
+        }
+      }
+      appendLog(`\nDone: ${okCount}/${(res.results || []).length} converted → ${outputFolder}`);
+      if (okCount > 0) window.api.openPath(outputFolder);
+    } catch (err) {
+      appendLog(`❌ Conversion failed: ${err.message}`);
+    }
     setBusy(false);
     return;
   }

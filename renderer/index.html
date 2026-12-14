@@ -43,6 +43,15 @@
         </span>
       </button>
 
+      <button id="mode-converter" class="nav-link" type="button">
+        <span class="active-bg"></span>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" style="position:relative;margin-top:1px;flex:none;color:var(--color-accent-700);"><path d="m16 3 4 4-4 4" /><path d="M20 7H4" /><path d="m8 21-4-4 4-4" /><path d="M4 17h16" /></svg>
+        <span style="position:relative;line-height:1.15;">
+          <span style="display:block;font-family:var(--font-heading);font-size:14.5px;">Converter</span>
+          <span style="display:block;font-size:10.5px;color:var(--color-neutral-700);">KMZ/KML → JSON/GeoJSON</span>
+        </span>
+      </button>
+
       <div style="font-size:10.5px;letter-spacing:0.1em;text-transform:uppercase;color:var(--color-neutral-700);padding:16px 6px 8px;">More · Інші</div>
 
       <button id="mode-cadnum" class="nav-link" type="button">
@@ -119,6 +128,10 @@
             <div id="preview-layer-control" style="display:none;position:absolute;top:10px;right:10px;background:rgba(255,255,255,0.95);border:1px solid var(--color-divider);border-radius:2px;padding:8px;z-index:1000;box-shadow:0 2px 5px rgba(0,0,0,0.1);max-height:80%;overflow-y:auto;min-width:140px;">
               <div style="font-size:10px;letter-spacing:0.05em;text-transform:uppercase;color:var(--color-neutral-700);margin-bottom:6px;border-bottom:1px solid var(--color-divider);padding-bottom:4px;">Map Layers</div>
               <div id="preview-layer-list" style="display:flex;flex-direction:column;gap:4px;"></div>
+              <div style="display:flex;gap:4px;margin-top:8px;border-top:1px solid var(--color-divider);padding-top:6px;">
+                <button id="btn-export-geojson" type="button" class="btn btn-secondary" style="flex:1;font-size:11px;height:24px;padding:0 6px;">Save GeoJSON</button>
+                <button id="btn-copy-geojson" type="button" class="btn btn-secondary" style="flex:1;font-size:11px;height:24px;padding:0 6px;">Copy</button>
+              </div>
             </div>
           </div>
         </div>
@@ -261,6 +274,24 @@
               <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;margin-bottom:5px;">Forest buffer (m)</label>
               <input id="forest-buffer-meters" class="input" type="number" value="700" style="width:100%;height:30px;" />
             </div>
+          </div>
+
+          <div id="sect-convertopts" style="margin-top:14px;display:none;">
+            <div style="font-size:12px;margin-bottom:5px;">Output formats</div>
+            <label style="display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid var(--color-divider);background:var(--color-neutral-200);cursor:pointer;">
+              <input id="chk-convert-geojson" type="checkbox" checked style="margin-top:2px;width:14px;height:14px;accent-color:#5980a6;flex:none;" />
+              <span style="line-height:1.25;">
+                <span style="display:block;font-size:12.5px;">GeoJSON (.geojson)</span>
+                <span style="display:block;font-size:10.5px;color:var(--color-neutral-700);">One FeatureCollection per file.</span>
+              </span>
+            </label>
+            <label style="display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid var(--color-divider);border-top:0;background:var(--color-neutral-200);cursor:pointer;">
+              <input id="chk-convert-json" type="checkbox" style="margin-top:2px;width:14px;height:14px;accent-color:#5980a6;flex:none;" />
+              <span style="line-height:1.25;">
+                <span style="display:block;font-size:12.5px;">Plain JSON (.json)</span>
+                <span style="display:block;font-size:10.5px;color:var(--color-neutral-700);">Flat list of records: properties + geometry.</span>
+              </span>
+            </label>
           </div>
 
           <div id="sect-kadastropts" style="margin-top:14px;">

@@ -391,7 +391,7 @@ ipcMain.handle('get-territories', async () => {
   return [];
 });
 
-ipcMain.handle('parse-kmz', async (event, kmzPath) => {
+async function parseKmzFile(kmzPath) {
   try {
     const JSZip = require('jszip');
     const toGeoJSON = require('@mapbox/togeojson');
@@ -479,6 +479,51 @@ ipcMain.handle('parse-kmz', async (event, kmzPath) => {
     console.error('parse-kmz failed', err);
     return { success: false, error: err.message };
   }
+}
+
+ipcMain.handle('parse-kmz', async (_event, kmzPath) => parseKmzFile(kmzPath));
+
+// Converter tab: each KMZ/KML -> <name>.geojson and/or <name>.json in outputFolder.
+//  geojson = one FeatureCollection (folder name kept in properties.layer)
+//  json    = flat array of records: { layer, ...properties, geometry }
+ipcMain.handle('convert-kmz-files', async (event, { paths, outputFolder, formats }) => {
+  const results = [];
+  const wantGeojson = !!formats?.geojson;
+  const wantJson = !!formats?.json;
+  for (const srcPath of paths || []) {
+    const base = path.basename(srcPath).replace(/\.(kmz|kml)$/i, '');
+    try {
+      const parsed = await parseKmzFile(srcPath);
+      if (!parsed.success) throw new Error(parsed.error);
+      const features = [];
+      for (const layer of parsed.layers) {
+        for (const f of (layer.geojson?.features || [])) {
+          features.push({ ...f, properties: { layer: layer.name, ...(f.properties || {}) } });
+        }
+      }
+      const written = [];
+      const uniquePath = (ext) => {
+        let out = path.join(outputFolder, `${base}.${ext}`);
+        for (let i = 2; fs.existsSync(out); i++) out = path.join(outputFolder, `${base}_${i}.${ext}`);
+        return out;
+      };
+      if (wantGeojson) {
+        const out = uniquePath('geojson');
+        fs.writeFileSync(out, JSON.stringify({ type: 'FeatureCollection', features }, null, 2), 'utf8');
+        written.push(out);
+      }
+      if (wantJson) {
+        const out = uniquePath('json');
+        const records = features.map((f) => ({ ...f.properties, geometry: f.geometry }));
+        fs.writeFileSync(out, JSON.stringify(records, null, 2), 'utf8');
+        written.push(out);
+      }
+      results.push({ source: srcPath, success: true, features: features.length, written });
+    } catch (err) {
+      results.push({ source: srcPath, success: false, error: err.message });
+    }
+  }
+  return { success: true, results };
 });
 
 app.on('window-all-closed', () => {
@@ -912,6 +957,15 @@ ipcMain.handle('delete-new-output-files', (_event, { folderPath, baseline }) => 
 });
 
 // IPC: save dialog
+ipcMain.handle('write-text-file', async (_event, { filePath, content }) => {
+  try {
+    await fs.promises.writeFile(filePath, content, 'utf8');
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
 ipcMain.handle('save-dialog', async (_event, options) => {
   const result = await dialog.showSaveDialog(mainWindow, options);
   return result;

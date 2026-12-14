@@ -59,6 +59,12 @@ contextBridge.exposeInMainWorld('api', {
   createCadnumKmz: (features, outputPath, docName) =>
     ipcRenderer.invoke('create-cadnum-kmz', { features, outputPath, docName }),
 
+  convertKmzFiles: (paths, outputFolder, formats) =>
+    ipcRenderer.invoke('convert-kmz-files', { paths, outputFolder, formats }),
+
+  writeTextFile: (filePath, content) =>
+    ipcRenderer.invoke('write-text-file', { filePath, content }),
+
   saveDialog: (options) =>
     ipcRenderer.invoke('save-dialog', options),
 
