@@ -1115,7 +1115,7 @@ async function overpassQuery(
   const body = "data=" + encodeURIComponent(ql);
   let rawResponse = "";
   const startedAt = Date.now();
-  for (const url of [OVERPASS_URL, OVERPASS_ALT, OVERPASS_ALT_2]) {
+  for (const url of ["https://overpass.openstreetmap.fr/api/interpreter", OVERPASS_URL, OVERPASS_ALT, OVERPASS_ALT_2]) {
     let reqTimeoutMs = timeoutMs;
     if (totalTimeoutMs > 0) {
       const elapsed = Date.now() - startedAt;

@@ -328,6 +328,13 @@ function httpGetBuffer(url, headers = {}, timeoutMs = 120000) {
   });
 }
 
+// Short human-readable reason from an Overpass HTML/plain-text error page.
+function overpassErrorHint(body) {
+  const text = String(body || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const m = text.match(/Error:?\s*(.{0,120})/i) || text.match(/(at capacity.{0,60}|Gateway Timeout|Too Many Requests)/i);
+  return (m ? m[1] || m[0] : text).slice(0, 120) || 'empty response';
+}
+
 function httpPost(url, body, headers = {}, timeoutMs = 300000) {
   return new Promise((resolve, reject) => {
     const urlObj = new URL(url);
@@ -1175,6 +1182,7 @@ out body;
 out skel qt;`;
 
   const endpoints = [
+    'https://overpass.openstreetmap.fr/api/interpreter',
     'https://overpass-api.de/api/interpreter',
     'https://overpass.kumi.systems/api/interpreter',
   ];
@@ -1190,7 +1198,7 @@ out skel qt;`;
       const raw = await httpPost(endpoint, `data=${encodeURIComponent(ql)}`, {}, reqTimeout);
       const trimmed = raw.trimStart();
       if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-        onProgress(`  ⚠ ${endpoint} returned non-JSON for nuclear query, trying next mirror…`);
+        onProgress(`  ⚠ ${endpoint} returned an error page for nuclear query: ${overpassErrorHint(raw)} - trying next mirror…`);
         continue;
       }
       const osmData = JSON.parse(raw);
@@ -2404,8 +2412,9 @@ async function fetchOSM(territory, layers, outputPath, format, onProgress, windO
     let emptyFallback = null;
     let lastOverpassError = '';
     const overpassEndpoints = [
-      'https://overpass.kumi.systems/api/interpreter',
+      'https://overpass.openstreetmap.fr/api/interpreter',
       'https://overpass-api.de/api/interpreter',
+      'https://overpass.kumi.systems/api/interpreter',
     ];
     const maxRetryRounds = 5;
     const startedAt = Date.now();
@@ -2426,7 +2435,7 @@ async function fetchOSM(territory, layers, outputPath, format, onProgress, windO
           if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
             const preview = rawResponse.slice(0, 180).replace(/\n/g, ' ');
             lastOverpassError = `non-JSON response: ${preview}`;
-            onProgress(`  ⚠ ${endpoint} returned non-JSON (attempt ${round}/${maxRetryRounds}), trying next mirror…`);
+            onProgress(`  ⚠ ${endpoint} returned an error page instead of data (attempt ${round}/${maxRetryRounds}): ${overpassErrorHint(rawResponse)} - trying next mirror…`);
             continue;
           }
           let parsed;
