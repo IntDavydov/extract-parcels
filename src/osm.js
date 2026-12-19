@@ -14,6 +14,7 @@ const turfBuffer   = require('@turf/buffer').default || require('@turf/buffer');
 const turfIntersect = require('@turf/intersect').default || require('@turf/intersect');
 const toGeoJSON = require('@mapbox/togeojson');
 const { DOMParser } = require('@xmldom/xmldom');
+const { collectPlaceNodes, refineSettlements } = require('./settlement_refine');
 
 // Approximate polygon area in m² using the Shoelace formula with geodetic scaling
 function polygonAreaM2(ring) {
@@ -878,7 +879,7 @@ async function fetchSettlementsFromHumdata(territory, bbox, onProgress, areaGeom
   });
   onProgress(`  → ${stats.totalBuffers} buffers from ${stats.partsCount} settlement parts: forced 700m`);
 
-  return { boundaries, pins, buffersSmall, buffersMedium, buffersLarge };
+  return { boundaries, pins, buffersSmall, buffersMedium, buffersLarge, areaGeom: (matchedFeature && matchedFeature.geometry) || null };
 }
 // Simple Levenshtein distance for fuzzy name matching
 function levenshtein(a, b) {
@@ -2421,6 +2422,7 @@ async function getElevationAtPoint(lat, lon) {
 async function fetchOSM(territory, layers, outputPath, format, onProgress, windOptions, fallbackBbox, customBoundaryInput = null) {
   const layerMap = {};
   const osmSettlementPolygons = [];
+  let osmPlaceNodes = [];
 
   // 1. Resolve bbox + boundary polygon
   let customBoundaryGeom = null;
@@ -2595,6 +2597,8 @@ async function fetchOSM(territory, layers, outputPath, format, onProgress, windO
     const boundaryGeom = bbox.boundaryGeojson && (bbox.boundaryGeojson.type === 'Polygon' || bbox.boundaryGeojson.type === 'MultiPolygon')
       ? bbox.boundaryGeojson
       : null;
+    osmPlaceNodes = collectPlaceNodes(geojson.features);
+    onProgress(`  → ${osmPlaceNodes.length} named OSM place node(s) (villages/hamlets) fetched`);
     let osmSettlementCandidates = 0;
     let osmSettlementBboxFiltered = 0;
     let osmSettlementCentroidFiltered = 0;
@@ -2894,7 +2898,7 @@ async function fetchOSM(territory, layers, outputPath, format, onProgress, windO
     } else {
       onProgress('🏘 Fetching settlements from HUMDATA (official Ukraine admin data)…');
       try {
-        const { boundaries, pins, buffersSmall, buffersMedium, buffersLarge } = await fetchSettlementsFromHumdata(
+        const { boundaries, pins, buffersSmall, buffersMedium, buffersLarge, areaGeom: humdataAreaGeom } = await fetchSettlementsFromHumdata(
           territory,
           bbox,
           onProgress,
@@ -2996,6 +3000,30 @@ async function fetchOSM(territory, layers, outputPath, format, onProgress, windO
           medium = mergedBuffers.buffersMedium;
           large = mergedBuffers.buffersLarge;
           onProgress(`  → Merged settlement buffers: ${mergedBuffers.stats.totalBuffers} from ${mergedBuffers.stats.partsCount} parts`);
+        }
+
+        // Precision pass: named pins from OSM place nodes, names for unnamed polygons,
+        // boundaries for villages that have none (building footprints / circle).
+        try {
+          const refined = await refineSettlements({
+            boundaries: settlementBoundaries,
+            pins: settlementPins,
+            placeNodes: osmPlaceNodes,
+            areaGeom: customBoundaryGeom || humdataAreaGeom || ((bbox.boundaryGeojson && (bbox.boundaryGeojson.type === 'Polygon' || bbox.boundaryGeojson.type === 'MultiPolygon')) ? bbox.boundaryGeojson : null),
+            bbox,
+            cacheDir: HUMDATA_CACHE_DIR,
+            onProgress,
+          });
+          if (refined.changed) {
+            settlementBoundaries = refined.boundaries;
+            settlementPins = refined.pins;
+            const rb = buildTieredSettlementBuffers(settlementBoundaries, { force700m: true });
+            small = rb.buffersSmall;
+            medium = rb.buffersMedium;
+            large = rb.buffersLarge;
+          }
+        } catch (err) {
+          onProgress(`  ⚠ Settlement precision pass skipped: ${err.message}`);
         }
 
         if (settlementBoundaries.length) layerMap['Settlements'] = settlementBoundaries;
