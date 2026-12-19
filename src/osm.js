@@ -288,7 +288,12 @@ function buildTieredSettlementBuffers(boundaries, options = {}) {
   };
 }
 
-const HUMDATA_ZIP_URL  = 'https://data.humdata.org/dataset/d23f529f-31e4-4021-a65b-13987e5cfb42/resource/681beb86-391b-4a08-8140-ca52e80fcdce/download/ukr_admin_boundaries.geojson.zip';
+// HDX re-publishes this dataset under NEW resource ids (the old hardcoded link
+// started returning 404 on 2026-12-18), so the real link is looked up from the
+// HDX API at run time. HUMDATA_ZIP_URL_FALLBACK is only used if that lookup fails.
+const HUMDATA_DATASET_ID = 'd23f529f-31e4-4021-a65b-13987e5cfb42';
+const HUMDATA_RESOURCE_NAME = 'ukr_admin_boundaries.geojson.zip';
+const HUMDATA_ZIP_URL_FALLBACK = 'https://data.humdata.org/dataset/d23f529f-31e4-4021-a65b-13987e5cfb42/resource/5d1efc9d-c093-47f8-a69f-3c506b5fdcc0/download/ukr_admin_boundaries.geojson.zip';
 const HOTOSM_SETTLEMENTS_URL = 'https://s3.dualstack.us-east-1.amazonaws.com/production-raw-data-api/ISO3/UKR/populated_places/polygons/hotosm_ukr_populated_places_polygons_geojson.zip';
 const HUMDATA_CACHE_DIR = path.join(os.homedir(), '.land-management-cache');
 const HUMDATA_CACHE_ZIP = path.join(HUMDATA_CACHE_DIR, 'ukr_admin_boundaries.geojson.zip');
@@ -363,15 +368,39 @@ function httpPost(url, body, headers = {}, timeoutMs = 300000) {
 }
 
 // ── HUMDATA: download zip once, cache to disk ─────────────
-function downloadFile(url, destPath, onProgress) {
+// True only for a real zip archive (starts with the PK local-header magic).
+// A 404/HTML error page saved under a .zip name is NOT one - that is exactly
+// how a dead link used to poison the cache and break settlements for 7 days.
+function isValidZipFile(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    if (st.size < 1024) return false;
+    const fd = fs.openSync(filePath, 'r');
+    const head = Buffer.alloc(4);
+    fs.readSync(fd, head, 0, 4, 0);
+    fs.closeSync(fd);
+    return head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04;
+  } catch (_) {
+    return false;
+  }
+}
+
+function downloadFile(url, destPath, onProgress, redirects = 0) {
   return new Promise((resolve, reject) => {
+    if (redirects > 5) return reject(new Error('Too many redirects while downloading'));
     if (!fs.existsSync(HUMDATA_CACHE_DIR)) fs.mkdirSync(HUMDATA_CACHE_DIR, { recursive: true });
-    const file = fs.createWriteStream(destPath + '.tmp');
+    const tmpPath = destPath + '.tmp';
     const request = https.get(url, { headers: { 'User-Agent': 'land-management-app/1.0' } }, (res) => {
-      if (res.statusCode === 301 || res.statusCode === 302) {
-        file.close();
-        return downloadFile(res.headers.location, destPath, onProgress).then(resolve).catch(reject);
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        const next = new URL(res.headers.location, url).toString();
+        return downloadFile(next, destPath, onProgress, redirects + 1).then(resolve, reject);
       }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`Download failed: HTTP ${res.statusCode} for ${url}`));
+      }
+      const file = fs.createWriteStream(tmpPath);
       const total = parseInt(res.headers['content-length'] || '0');
       let received = 0;
       let lastPct = -1;
@@ -382,51 +411,78 @@ function downloadFile(url, destPath, onProgress) {
           if (pct !== lastPct && pct % 10 === 0) { onProgress(`  ${pct}%…`); lastPct = pct; }
         }
       });
+      res.on('error', (err) => { file.destroy(); reject(err); });
+      file.on('error', reject);
       res.pipe(file);
-      file.on('finish', () => { file.close(); fs.renameSync(destPath + '.tmp', destPath); resolve(); });
+      file.on('finish', () => file.close(() => {
+        if (!isValidZipFile(tmpPath)) {
+          try { fs.unlinkSync(tmpPath); } catch (_) {}
+          return reject(new Error('Downloaded file is not a valid zip archive'));
+        }
+        fs.renameSync(tmpPath, destPath);
+        resolve();
+      }));
     });
     request.on('error', reject);
     request.setTimeout(120000, () => { request.destroy(); reject(new Error('Download timeout')); });
   });
 }
 
-// Extract one file from a zip using JSZip (cross-platform, no system deps)
-function extractFileFromZip(zipPath, fileName) {
-  const JSZip = require('jszip');
-  const zipData = fs.readFileSync(zipPath);
-  // JSZip is async — use a sync workaround via a temp promise resolution trick
-  // We do it synchronously by running in a blocking-wait pattern via a shared buffer
-  // Since Node doesn't have sync Promise resolution, write to tmp file from async context
-  // — but callers can be made async. For now we use a sync-compatible approach:
-  // Read zip synchronously using a simple PK/ZIP parser for single-file extraction.
+// Ask the HDX API for the CURRENT download link of the admin-boundaries zip.
+async function resolveHumdataZipUrl(onProgress) {
+  try {
+    const raw = await httpGet(
+      `https://data.humdata.org/api/3/action/package_show?id=${HUMDATA_DATASET_ID}`,
+      {},
+      30000
+    );
+    const resources = JSON.parse(raw)?.result?.resources || [];
+    const hit = resources.find((r) => r.name === HUMDATA_RESOURCE_NAME)
+      || resources.find((r) => String(r.url || '').toLowerCase().endsWith('/' + HUMDATA_RESOURCE_NAME));
+    if (hit && hit.url) return hit.url;
+    onProgress('  ⚠ HDX API did not list the admin-boundaries zip, using built-in link');
+  } catch (err) {
+    onProgress(`  ⚠ Could not look up current HUMDATA link (${err.message}), using built-in link`);
+  }
+  return HUMDATA_ZIP_URL_FALLBACK;
+}
 
-  // Find the file entry using ZIP local file header parsing
-  const buf = zipData;
-  let offset = 0;
-  while (offset < buf.length - 4) {
-    const sig = buf.readUInt32LE(offset);
-    if (sig !== 0x04034b50) break; // local file header signature
-    const flags      = buf.readUInt16LE(offset + 6);
-    const compression= buf.readUInt16LE(offset + 8);
-    const compSize   = buf.readUInt32LE(offset + 18);
-    const uncompSize = buf.readUInt32LE(offset + 22);
-    const fnLen      = buf.readUInt16LE(offset + 26);
-    const extraLen   = buf.readUInt16LE(offset + 28);
-    const entryName  = buf.slice(offset + 30, offset + 30 + fnLen).toString('utf8');
-    const dataOffset = offset + 30 + fnLen + extraLen;
+// Extract one file from a zip. Reads the zip's central directory (the reliable
+// index at the end of the archive) instead of walking local headers, which
+// breaks on archives that use "data descriptors" (sizes stored after the data).
+function extractFileFromZip(zipPath, fileName) {
+  const zlib = require('zlib');
+  const buf = fs.readFileSync(zipPath);
+
+  // Find the End Of Central Directory record (scan backwards, max 64KB comment).
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error(`Cannot read ${fileName}: not a valid zip archive`);
+
+  const entryCount = buf.readUInt16LE(eocd + 10);
+  let p = buf.readUInt32LE(eocd + 16); // central directory offset
+  for (let n = 0; n < entryCount; n++) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) break;
+    const compression = buf.readUInt16LE(p + 10);
+    const compSize    = buf.readUInt32LE(p + 20);
+    const fnLen       = buf.readUInt16LE(p + 28);
+    const extraLen    = buf.readUInt16LE(p + 30);
+    const commentLen  = buf.readUInt16LE(p + 32);
+    const localOffset = buf.readUInt32LE(p + 42);
+    const entryName   = buf.slice(p + 46, p + 46 + fnLen).toString('utf8');
 
     if (entryName === fileName || entryName.endsWith('/' + fileName)) {
-      const compData = buf.slice(dataOffset, dataOffset + compSize);
-      if (compression === 0) return compData; // stored
-      if (compression === 8) {               // deflate
-        const zlib = require('zlib');
-        return zlib.inflateRawSync(compData);
-      }
+      const lhFnLen    = buf.readUInt16LE(localOffset + 26);
+      const lhExtraLen = buf.readUInt16LE(localOffset + 28);
+      const dataStart  = localOffset + 30 + lhFnLen + lhExtraLen;
+      const compData   = buf.slice(dataStart, dataStart + compSize);
+      if (compression === 0) return compData;           // stored
+      if (compression === 8) return zlib.inflateRawSync(compData); // deflate
       throw new Error(`Unsupported ZIP compression method ${compression} for ${fileName}`);
     }
-    offset = dataOffset + compSize;
-    // skip data descriptor if present
-    if (flags & 0x08) offset += 16;
+    p += 46 + fnLen + extraLen + commentLen;
   }
   throw new Error(`Cannot extract ${fileName} from zip: file not found in archive`);
 }
@@ -435,6 +491,10 @@ async function ensureHumdataZip(onProgress) {
   const CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
   let needsDownload = false;
   
+  if (fs.existsSync(HUMDATA_CACHE_ZIP) && !isValidZipFile(HUMDATA_CACHE_ZIP)) {
+    onProgress('⚠ Cached HUMDATA file is corrupted (not a zip) - discarding it');
+    fs.unlinkSync(HUMDATA_CACHE_ZIP);
+  }
   if (!fs.existsSync(HUMDATA_CACHE_ZIP)) {
     needsDownload = true;
   } else {
@@ -453,8 +513,15 @@ async function ensureHumdataZip(onProgress) {
   }
   
   if (needsDownload) {
-    onProgress('📥 Downloading Ukraine admin boundaries from HUMDATA (81MB)…');
-    await downloadFile(HUMDATA_ZIP_URL, HUMDATA_CACHE_ZIP, onProgress);
+    const zipUrl = await resolveHumdataZipUrl(onProgress);
+    onProgress(`📥 Downloading Ukraine admin boundaries from HUMDATA: ${zipUrl}`);
+    try {
+      await downloadFile(zipUrl, HUMDATA_CACHE_ZIP, onProgress);
+    } catch (err) {
+      if (zipUrl === HUMDATA_ZIP_URL_FALLBACK) throw err;
+      onProgress(`  ⚠ Download from looked-up link failed (${err.message}), trying built-in link…`);
+      await downloadFile(HUMDATA_ZIP_URL_FALLBACK, HUMDATA_CACHE_ZIP, onProgress);
+    }
     onProgress('✅ Download complete, cached to: ' + HUMDATA_CACHE_ZIP);
   }
 }
@@ -463,6 +530,10 @@ async function ensureHotosmSettlementsZip(onProgress) {
   const CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
   let needsDownload = false;
   
+  if (fs.existsSync(HOTOSM_CACHE_ZIP) && !isValidZipFile(HOTOSM_CACHE_ZIP)) {
+    onProgress('⚠ Cached HOTOSM file is corrupted (not a zip) - discarding it');
+    fs.unlinkSync(HOTOSM_CACHE_ZIP);
+  }
   if (!fs.existsSync(HOTOSM_CACHE_ZIP)) {
     needsDownload = true;
   } else {
@@ -619,20 +690,32 @@ async function fetchSettlementsFromHumdata(territory, bbox, onProgress, areaGeom
     onProgress(`  ⚠ HOTOSM extraction failed: ${err.message}, continuing with admin4 only`);
   }
 
-  // 2b. Filter admin4 polygons by adm3_pcode → settlement boundaries (administrative)
+  // 2b. Filter admin4 polygons by adm3_pcode → settlement boundaries (administrative).
+  // HDX stopped publishing village-level data (ukr_admin4) in its Dec 2026
+  // re-release, so this layer is OPTIONAL: when absent we carry on with
+  // HOTOSM (+ OSM later) instead of failing the whole settlements step.
+  let settlementPolygons = [];
+  let rawSettlementPolygons = [];
+  let afterBboxFilter = 0;
+  let admin4Available = true;
   onProgress('📐 Extracting settlement boundaries from admin4 (administrative)…');
-  const admin4Raw = extractFileFromZip(HUMDATA_CACHE_ZIP, 'ukr_admin4.geojson');
-  const admin4 = JSON.parse(admin4Raw.toString('utf8'));
-  const rawSettlementPolygons = usingCustomBoundary
-    ? admin4.features.filter((f) => f.geometry && (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon'))
-    : admin4.features.filter((f) => f.properties.adm3_pcode === matchedPcode);
-  let settlementPolygons = rawSettlementPolygons.filter((f) => {
+  try {
+    const admin4Raw = extractFileFromZip(HUMDATA_CACHE_ZIP, 'ukr_admin4.geojson');
+    const admin4 = JSON.parse(admin4Raw.toString('utf8'));
+    rawSettlementPolygons = usingCustomBoundary
+      ? admin4.features.filter((f) => f.geometry && (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon'))
+      : admin4.features.filter((f) => f.properties.adm3_pcode === matchedPcode);
+  } catch (err) {
+    admin4Available = false;
+    onProgress(`  ⚠ Village-level admin4 data is not available in the current HUMDATA release (${err.message}) - using HOTOSM + OSM settlements instead`);
+  }
+  settlementPolygons = rawSettlementPolygons.filter((f) => {
     const fb = featureBbox(f);
     const fbArr = [fb.south, fb.west, fb.north, fb.east];
     return bboxesIntersect(fbArr, bboxArr);
   });
-  const afterBboxFilter = settlementPolygons.length;
-  if (matchedFeature && matchedFeature.geometry && (matchedFeature.geometry.type === 'Polygon' || matchedFeature.geometry.type === 'MultiPolygon')) {
+  afterBboxFilter = settlementPolygons.length;
+  if (admin4Available && matchedFeature && matchedFeature.geometry && (matchedFeature.geometry.type === 'Polygon' || matchedFeature.geometry.type === 'MultiPolygon')) {
     const beforeCentroidFilter = settlementPolygons.length;
     settlementPolygons = settlementPolygons.filter((f) => {
       const centroid = featureCentroid(f);
@@ -640,17 +723,24 @@ async function fetchSettlementsFromHumdata(territory, bbox, onProgress, areaGeom
     });
     const afterCentroidFilter = settlementPolygons.length;
     onProgress(`  → Bbox filter: ${rawSettlementPolygons.length} → ${afterBboxFilter}, Centroid filter: ${beforeCentroidFilter} → ${afterCentroidFilter}`);
-  } else {
+  } else if (admin4Available) {
     onProgress(`  → ${settlementPolygons.length}/${rawSettlementPolygons.length} settlement polygons intersect selected area`);
   }
 
-  // 3. Filter adminpoints by adm3_pcode and admin_level=4 → settlement pins
+  // 3. Filter adminpoints by adm3_pcode and admin_level=4 → settlement pins.
+  // (The current release's adminpoints only hold hromada centres, so this
+  // yields nothing - pins are then derived from named settlement polygons.)
+  let rawSettlementPins = [];
+  try {
+    const pointsRaw = extractFileFromZip(HUMDATA_CACHE_ZIP, 'ukr_adminpoints.geojson');
+    const pointsData = JSON.parse(pointsRaw.toString('utf8'));
+    rawSettlementPins = pointsData.features.filter(f =>
+      f.properties.admin_level === 4 && (usingCustomBoundary || f.properties.adm3_pcode === matchedPcode)
+    );
+  } catch (err) {
+    onProgress(`  ⚠ Settlement pins file unavailable (${err.message})`);
+  }
   onProgress('📍 Extracting settlement pins from adminpoints…');
-  const pointsRaw = extractFileFromZip(HUMDATA_CACHE_ZIP, 'ukr_adminpoints.geojson');
-  const pointsData = JSON.parse(pointsRaw.toString('utf8'));
-  const rawSettlementPins = pointsData.features.filter(f =>
-    f.properties.admin_level === 4 && (usingCustomBoundary || f.properties.adm3_pcode === matchedPcode)
-  );
   let settlementPins = rawSettlementPins.filter((f) => {
     const c = f?.geometry?.coordinates;
     if (!c || c.length < 2) return false;
@@ -752,6 +842,23 @@ async function fetchSettlementsFromHumdata(territory, bbox, onProgress, areaGeom
     boundaries = dedupeAndNameSettlements(boundaries, 'Custom Settlement');
     settlementPins = dedupeSettlementPins(settlementPins.filter((f) => featureInsideGeometry(f, areaGeometry)));
     onProgress(`  → Custom boundary clip: settlements ${beforeBoundaries} → ${boundaries.length}, pins ${beforePins} → ${settlementPins.length}`);
+  }
+
+  // No point data available -> derive pins from settlement polygons that have a
+  // REAL name (unnamed residential patches would only get a meaningless label).
+  if (!settlementPins.length && boundaries.length) {
+    for (const b of boundaries) {
+      const realName = String(b.properties?.['name:uk'] || b.properties?.name || '').trim();
+      if (!realName || /^(Settlement|Custom Settlement)( \d+)?$/i.test(realName)) continue;
+      const c = featureCentroid(b);
+      if (!c) continue;
+      settlementPins.push({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: c },
+        properties: { name: realName, name1: realName, _source: b.properties?._source || 'derived' },
+      });
+    }
+    if (settlementPins.length) onProgress(`  → Derived ${settlementPins.length} named settlement pin(s) from settlement polygons`);
   }
 
   const pins = dedupeSettlementPins(settlementPins).map(f => ({
